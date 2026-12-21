@@ -3,16 +3,21 @@
 // cal — bench calibration routines.
 //
 // Two ways in: hold SET at power-on (main.cpp), or hold SET for
-// CAL_ENTRY_HOLD_MS at the "EV ready" screen (sm.cpp). "9 Exit to run" returns
+// CAL_ENTRY_HOLD_MS at the "EV ready" screen (sm.cpp). "10 Exit to run" returns
 // to the run sequence.
 //
 // Only the IMU-heading and steer-response tests need the IMU. A failed imuInit()
 // does not lock you out: everything else works with the heading sensor unwired.
 //==============================================================================
 
-// Top-level bench menu. Returns when "9 Exit to run" is chosen. "8 Sim dry run"
+// Top-level bench menu. Returns when "10 Exit to run" is chosen. "8 Sim dry run"
 // is smDryRun() in sm.cpp: a whole run, wheels up, on a simulated encoder.
 void calMenu();
+// Straight drive on the floor: the car drives a dialled distance straight at a
+// dialled speed (run speed loop + forward steering law), slows like a push end and
+// holds. Taped MP distance / the count shown = the encoder scale at that speed.
+// Results are kept until power-off and reprinted after each drive.
+void calStraightDrive();
 
 // Motor + driver check. Short bursts at a dialled PWM, forward or reverse, with
 // the encoder delta reported — so this verifies motor direction, driver wiring,

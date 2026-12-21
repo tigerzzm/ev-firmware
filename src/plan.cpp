@@ -40,6 +40,23 @@ float planMotionTime(const RunPlan &p, const SegmentSpeeds &v) {
   return t;
 }
 
+float planRevTime(float rev, float vRev) {
+  return segmentTime(rev, 0.0f, vRev, V_REV_END, A_ACCEL, A_REV_STOP);
+}
+
+float planRevSpeedForTime(float rev, float tLeft) {
+  if (rev <= 0.0f) return V_REV_MIN;
+  if (tLeft <= planRevTime(rev, V_REV_MAX)) return V_REV_MAX;   // late: all it has
+  if (tLeft >= planRevTime(rev, V_REV_MIN)) return V_REV_MIN;   // early beyond reach
+  // Time falls monotonically with speed: bisect, keeping time(lo) > tLeft > time(hi).
+  float lo = V_REV_MIN, hi = V_REV_MAX;
+  for (int i = 0; i < PLAN_BISECT_ITERS; i++) {
+    const float mid = 0.5f * (lo + hi);
+    if (planRevTime(rev, mid) > tLeft) lo = mid; else hi = mid;
+  }
+  return 0.5f * (lo + hi);
+}
+
 // Speeds with cruise and reverse scaled by kCR and push by kP, each capped at its
 // _MAX. The catch never scales up — V_CAPTURE protects the bottle — but it never
 // exceeds the legs on either side: a slow run catches slowly instead of speeding

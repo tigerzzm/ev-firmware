@@ -32,10 +32,11 @@ bool     poseZeroAtArm();
 // Same handshake and failure rule as poseZeroAtArm(). Car must be standing still.
 bool     poseZeroHeading();
 
-// Aim trim (rad, + = left) applied at every heading zero from now on: the heading
-// starts at -trim, i.e. the track's x axis is `trim` left of where the car points.
+// Crab offset (rad, + = the car crabs right) applied at every heading zero from now
+// on: the heading starts at -crab, i.e. the track's x axis is `crab` left of where
+// the car points, which cancels a rightward crab of the same angle.
 // Set before poseZeroAtArm().
-void     poseSetAimTrim(float rad);
+void     poseSetCrab(float rad);
 
 void     poseUpdate();        // integrate one tick (core1)
 Position poseGet();           // roller (x, y, theta) — mutex-guarded snapshot

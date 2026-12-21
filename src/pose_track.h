@@ -26,7 +26,7 @@ struct HeadingTrack {
 
   // Roller at (xRoller, 0) with the heading just zeroed (theta = 0).
   void reset(double xRoller, double wheelbase) { reset(xRoller, 0.0, wheelbase, 0.0); }
-  // Roller at (xRoller, yRoller) with the body at heading theta0 (aim trim).
+  // Roller at (xRoller, yRoller) with the body at heading theta0 (crab offset).
   void reset(double xRoller, double yRoller, double wheelbase, double theta0) {
     xRear = xRoller - wheelbase * std::cos(theta0);
     yRear = yRoller - wheelbase * std::sin(theta0);

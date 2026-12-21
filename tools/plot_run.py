@@ -12,7 +12,7 @@ capture_run.py calls this for every run it saves.
 
 Everything is what the car THOUGHT: its own telemetry (encoder + IMU heading), in
 its own frame - x along and y across the direction it pointed at START (heading 0).
-An aim error at START does not show in it. Sideways is in cm and stretched.
+A crab or aiming error at START does not show in it. Sideways is in cm and stretched.
 Standard library only.
 """
 import argparse
@@ -60,15 +60,20 @@ def read_log(log_path):
     if not os.path.exists(log_path):
         return info
     text = open(log_path, errors="replace").read()
-    m = re.search(r"PLAN D=([\d.]+) B=([\d.]+) T=([\d.]+) bottle@([\d.]+)\s+mpOfs=([-+\d.]+)"
-                  r" btlOfs=([-+\d.]+)(?: btlPast=([\d.]+)cm)?(?: aim=([-+\d.]+)deg)?", text)
+    m = re.search(r"PLAN D=([\d.]+) B=([\d.]+) T=([\d.]+) bottle@([\d.]+)\s+mpOfs=([-+\d.]+)(mm)?"
+                  r" btlOfs=([-+\d.]+)(mm)?(?: btlPast=([\d.]+)(cm|mm))?(?: (?:crab|aim)=([-+\d.]+)deg)?",
+                  text)
+    # Offsets in mm since 2026-12-04 (before: metres, BtlPast in cm). "crab=" since
+    # 2026-11-30; older logs call the same offset "aim=".
     if m:
+        def metres(value, unit):
+            return float(value) / 1000.0 if unit == "mm" else float(value)
         info["plan"].update(D=float(m[1]), B=float(m[2]), T=float(m[3]), xBottle=float(m[4]),
-                            mpOfs=float(m[5]), btlOfs=float(m[6]))
-        if m[7]:
-            info["plan"]["btlPast"] = float(m[7]) / 100.0
-        if m[8]:
-            info["plan"]["aim"] = float(m[8])
+                            mpOfs=metres(m[5], m[6]), btlOfs=metres(m[7], m[8]))
+        if m[9]:
+            info["plan"]["btlPast"] = float(m[9]) / (1000.0 if m[10] == "mm" else 100.0)
+        if m[11]:
+            info["plan"]["crab"] = float(m[11])
     m = re.search(r"xF=([\d.]+)\s+xFinal=([\d.]+)", text)
     if m:
         info["plan"].update(xF=float(m[1]), xFinal=float(m[2]))
@@ -256,9 +261,9 @@ const VMAX = Math.max(0.1, ...S.map(s => Math.abs(s.v)));
 for (const s of S) { s.cx = s.mx; s.cy = s.my; }
 document.getElementById("frameNote").innerHTML =
   `What the car <b>thought</b> it did: its own telemetry (encoder + IMU heading), in its own frame. ` +
-  (P.aim ? `x is along the direction it pointed at START turned <b>${Math.abs(P.aim).toFixed(2)}° ${P.aim > 0 ? "left" : "right"}</b> by the aim trim, so the path starts angled and steers onto that line. `
-         : `x is along and y across the direction it pointed at START (heading 0). `) +
-  `An aim error the trim doesn't cover does not show here. Sideways is in cm and stretched.`;
+  (P.crab ? `x is along the direction it pointed at START turned <b>${Math.abs(P.crab).toFixed(3)}° ${P.crab > 0 ? "left" : "right"}</b> by the crab offset, so the path starts angled and steers onto that line. `
+          : `x is along and y across the direction it pointed at START (heading 0). `) +
+  `A crab or aiming error the offset doesn't cover does not show here. Sideways is in cm and stretched.`;
 
 // ---- header ---------------------------------------------------------------------
 document.getElementById("title").textContent = "Run " + DATA.name.replace(
@@ -269,8 +274,8 @@ if (P.D != null) planBits.push("D " + P.D.toFixed(2) + " m");
 if (P.B != null) planBits.push("B " + P.B.toFixed(2) + " m");
 if (P.T != null) planBits.push("T " + P.T.toFixed(1) + " s");
 if (P.xBottle != null) planBits.push("bottle at " + P.xBottle.toFixed(1) + " m");
-if (P.btlPast != null) planBits.push("BtlPast " + (100 * P.btlPast).toFixed(1) + " cm");
-if (P.aim != null) planBits.push("Aim " + (P.aim >= 0 ? "+" : "") + P.aim.toFixed(2) + "° (track x axis that far left of the START direction)");
+if (P.btlPast != null) planBits.push("BtlPast " + (1000 * P.btlPast).toFixed(0) + " mm");
+if (P.crab != null) planBits.push("Crab " + (P.crab >= 0 ? "+" : "") + P.crab.toFixed(3) + "° (track x axis that far left of the START direction)");
 document.getElementById("sub").textContent = planBits.join(" · ") || "plan not in the log";
 const last = S[S.length - 1];
 const tiles = [];
@@ -278,9 +283,9 @@ if (R.mpGot != null) tiles.push(["Final MP, along (encoder)", fmt(100 * (R.mpGot
 tiles.push(["Final MP, sideways", Math.abs(100 * last.cy).toFixed(1) + " cm " + (last.cy >= 0 ? "left" : "right"),
             "of the car's own line"]);
 if (R.xFgot != null && P.D != null && P.B != null && G.lp) {
-  const past = 100 * (R.xFgot + G.lp - (P.D + P.B));   // pusher face at the furthest point
-  tiles.push(["Bottle near side (est.)", Math.abs(past).toFixed(1) + " cm " + (past >= 0 ? "past" : "SHORT"),
-              "of the Bottle Line" + (P.btlPast != null ? ", aimed " + (100 * P.btlPast).toFixed(1) + " cm" : "")]);
+  const past = 1000 * (R.xFgot + G.lp - (P.D + P.B));   // pusher face at the furthest point
+  tiles.push(["Bottle near side (est.)", Math.abs(past).toFixed(0) + " mm " + (past >= 0 ? "past" : "SHORT"),
+              "of the Bottle Line" + (P.btlPast != null ? ", aimed " + (1000 * P.btlPast).toFixed(0) + " mm" : "")]);
 }
 if (R.xFgot != null) tiles.push(["Push end vs plan", fmt(100 * (R.xFgot - R.xFplan), 1) + " cm", "xF " + R.xFplan.toFixed(3) + " m"]);
 if (R.runT != null) tiles.push(["Run time", R.runT.toFixed(2) + " s", fmt(R.runT - R.T, 2) + " s vs T " + R.T.toFixed(1)]);

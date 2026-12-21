@@ -6,7 +6,7 @@ Usage:
     python3 tools/capture_run.py --watch        # leave running all session
 
 Plug the Pico in (it does not reset), then press START on the car at the result
-screen: the firmware prints every run it has stored (the last 5, oldest first).
+screen: the firmware prints every run it has stored (the last RUN_HISTORY = 6, oldest first).
 Each run printed is saved as
     <out>/<time>-r<N>.log   everything printed, as is
     <out>/<time>-r<N>.csv   the odometry + steering record ([TEL] BEGIN/END CSV)

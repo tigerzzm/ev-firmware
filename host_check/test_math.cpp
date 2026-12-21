@@ -47,11 +47,12 @@ static void testPlanGeometry() {
   chk("rev = xF - xFinal", p.rev, p.xF - p.xFinal, 1e-6);
   chk("delay + motion = T", p.delayS + p.tMotion, 18.0, 1e-3);
   chkTrue("delay >= settle", p.delayS >= START_SETTLE_S);
-  // Spare time is driven slower, not waited out: D5 B1 T19 has ~5 s to spare, and
-  // the minimum speeds can still use it all (at T20 they finish ~0.1 s early).
-  const RunPlan slow = planRun(RunInputs{5.0f, 1.0f, 19.0f, 2.0f, 0.0f, 0.0f}, kCar);
+  // Spare time is driven slower, not waited out: D5 B1 T18.5 has ~4.5 s to spare,
+  // and the minimum speeds can still use it all (their motion is ~19.0 s, so at
+  // T19+ a sliver of waiting is correct and expected).
+  const RunPlan slow = planRun(RunInputs{5.0f, 1.0f, 18.5f, 2.0f, 0.0f, 0.0f}, kCar);
   chk("spare time: delay = settle", slow.delayS, START_SETTLE_S, 1e-3);
-  chk("spare time: delay + motion = T", slow.delayS + slow.tMotion, 19.0, 1e-3);
+  chk("spare time: delay + motion = T", slow.delayS + slow.tMotion, 18.5, 1e-3);
   chkTrue("spare time: slower than nominal", slow.v.vCruise < V_CRUISE_NOM && slow.v.vPush < V_PUSH);
   chk("catch = min(V_CAPTURE, cruise, push)", p.v.vCatch,
       std::min({V_CAPTURE, p.v.vCruise, p.v.vPush}), 1e-6);
@@ -127,6 +128,28 @@ static void testSegmentTime() {
   chk("trapezoid 10 m, vc 1, a 1", segmentTime(10, 0, 1, 0, 1, 1), 11.0, 1e-5);
   chk("triangle 1 m, a 1", segmentTime(1, 0, 5, 0, 1, 1), 2.0, 1e-5);
   chk("cruise only 2 m @ 0.5", segmentTime(2, 0.5f, 0.5f, 0.5f, 1, 1), 4.0, 1e-5);
+}
+
+// The turnaround re-plan: planRevSpeedForTime must invert planRevTime inside the
+// clamp range and clamp outside it, over reverse legs of the whole rules grid.
+static void testRevReplan() {
+  printf("\n-- turnaround reverse re-fit --\n");
+  for (float rev : {0.3f, 0.5f, 1.5f, 3.5f}) {
+    const float tFast = planRevTime(rev, V_REV_MAX);
+    const float tSlow = planRevTime(rev, V_REV_MIN);
+    char name[64];
+    snprintf(name, sizeof name, "rev %.1f m: arrive late -> V_REV_MAX", rev);
+    chk(name, planRevSpeedForTime(rev, tFast - 1.0f), V_REV_MAX, 1e-6);
+    snprintf(name, sizeof name, "rev %.1f m: too early -> V_REV_MIN", rev);
+    chk(name, planRevSpeedForTime(rev, tSlow + 1.0f), V_REV_MIN, 1e-6);
+    for (float f : {0.25f, 0.5f, 0.75f}) {
+      const float tWant = tFast + f * (tSlow - tFast);
+      const float v     = planRevSpeedForTime(rev, tWant);
+      snprintf(name, sizeof name, "rev %.1f m: inverts the model at %.2f s", rev, tWant);
+      chk(name, planRevTime(rev, v), tWant, 0.01);
+      chkTrue("  speed inside the clamp", v >= V_REV_MIN && v <= V_REV_MAX);
+    }
+  }
 }
 
 // The plan's time model must match what the state machine actually commands.
@@ -416,10 +439,12 @@ static void testReverseDispatch() {
 // estimator trusted the servo command, a 50 us centre error would walk the car
 // ~13 cm off the line over 9 m; this checks it stays within ~1-2 cm.
 //------------------------------------------------------------------------------
-// Aim trim: the car is placed pointing `a` RIGHT of the real centreline. With the
-// trim set to `a`, the pose starts at heading -a and the forward law steers onto
-// the real line; without it the car holds the wrong heading and ends ~D*a right.
-static double aimRun(double aimTrue, double trim) {
+// Crab offset: the car's real line is `a` RIGHT of what the IMU says. Modelled here
+// as the car placed pointing `a` right of the centreline; a constant crab of `a` is
+// the same geometry. With the crab offset set to `a`, the pose starts at heading -a
+// and the forward law steers onto the real line; without it the car holds the
+// wrong heading and ends ~D*a right.
+static double crabRun(double aimTrue, double trim) {
   const double Lm = WHEELBASE_L_M > 0 ? WHEELBASE_L_M : 0.40, WL = WHEELBASE_L_M;
   // True state of the rear axle, real-centreline frame; rear MP on the Start dot.
   const double dRear = ENC_FROM_MP_M - Lm;
@@ -440,14 +465,14 @@ static double aimRun(double aimTrue, double trim) {
   return yr - dRear * std::sin(th);                      // rear MP sideways, real frame
 }
 
-static void testAimTrim() {
-  printf("\n-- aim trim --\n");
+static void testCrab() {
+  printf("\n-- crab offset --\n");
   const double a = 0.55 * M_PI / 180.0;
-  const double off = aimRun(a, 0.0), on = aimRun(a, a);
-  printf("0.55 deg aim error over 5 m: rear MP %.1f cm without the trim, %.1f cm with it\n",
+  const double off = crabRun(a, 0.0), on = crabRun(a, a);
+  printf("0.55 deg crab over 5 m: rear MP %.1f cm without the offset, %.1f cm with it\n",
          100 * off, 100 * on);
-  chkTrue("without the trim it ends right (> 3 cm)", off < -0.03);
-  chkTrue("with the trim it ends within 1 cm", std::fabs(on) < 0.01);
+  chkTrue("without the crab offset it ends right (> 3 cm)", off < -0.03);
+  chkTrue("with the crab offset it ends within 1 cm", std::fabs(on) < 0.01);
   HeadingTrack t;
   t.reset(0.5 * std::cos(-a), 0.5 * std::sin(-a), 0.4, -a);
   chk("reset with heading: roller x round-trips", t.rollerX(-a, 0.4), 0.5 * std::cos(-a), 1e-9);
@@ -648,6 +673,7 @@ int main() {
   testPlanGeometry();
   testPlanRulesGrid();
   testSegmentTime();
+  testRevReplan();
   testTimeModelMatchesProfiles();
   testSpeedLoop();
   testSteerForward();
@@ -657,7 +683,7 @@ int main() {
   testSteerStanleyReverse();
   testReverseDispatch();
   testMiscalibratedServo();
-  testAimTrim();
+  testCrab();
   testSimWheel();
   testDirSplit();
   testUtils();

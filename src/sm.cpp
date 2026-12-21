@@ -61,7 +61,7 @@ static uint32_t nowMs() { return to_ms_since_boot(get_absolute_time()); }
 // Target entries, kept across runs (and dry runs) so run 2 starts from run 1's.
 static RunInputs s_in{DEFAULT_TARGET_D_M, DEFAULT_BOTTLE_LINE_M, DEFAULT_TARGET_T_S,
                       bottleXForLevel(DEFAULT_LEVEL), DEFAULT_MP_OFFSET_M, DEFAULT_BTL_OFFSET_M,
-                      A_PAST_M, AIM_TRIM_DEG};
+                      A_PAST_M, CRAB_DEG};
 static int  s_level = DEFAULT_LEVEL;
 // True for the length of a bench dry run (smDryRun): the encoder is simulated.
 static bool s_sim = false;
@@ -94,6 +94,8 @@ struct RunResult {
   float xEnd;          // final MP position after the hold
   float runTime;       // START -> stopped, s (what the timers measure)
   float motionTime;    // first motion -> stopped, s
+  float revStartS;     // first motion -> reverse leg start (after the turnaround), s
+  float vRevUsed;      // reverse speed after the turnaround re-plan; 0 = never got there
 };
 
 // ---- Stored runs -----------------------------------------------------------------
@@ -186,7 +188,7 @@ static void enterSettings(RunInputs &in, int &level) {
   in.mpOfs  = uiEnterOffsetM("MPofs:", in.mpOfs);
   in.btlOfs = uiEnterOffsetM("BtlOfs:", in.btlOfs);
   in.margin = uiEnterBottleMarginM(in.margin);
-  in.aimDeg = uiEnterAimDeg(in.aimDeg);
+  in.crabDeg = uiEnterCrabDeg(in.crabDeg);
 #else
   // No dial: the targets are compile-time constants (config.h §5b), clamped so a
   // bad edit can't plan an illegal run.
@@ -197,14 +199,15 @@ static void enterSettings(RunInputs &in, int &level) {
   in.mpOfs  = std::clamp(DEFAULT_MP_OFFSET_M,  STOP_OFFSET_MIN_M, STOP_OFFSET_MAX_M);
   in.btlOfs = std::clamp(DEFAULT_BTL_OFFSET_M, STOP_OFFSET_MIN_M, STOP_OFFSET_MAX_M);
   in.margin = std::clamp(A_PAST_M, A_PAST_MIN_M, A_PAST_MAX_M);
-  in.aimDeg = std::clamp(AIM_TRIM_DEG, AIM_TRIM_MIN_DEG, AIM_TRIM_MAX_DEG);
+  in.crabDeg = std::clamp(CRAB_DEG, CRAB_MIN_DEG, CRAB_MAX_DEG);
 #endif
   in.xBottle = bottleXForLevel(level);
 }
 
 static void printPlan(const RunPlan &p) {
-  printf("[SM] PLAN D=%.2f B=%.2f T=%.1f bottle@%.1f  mpOfs=%+.3f btlOfs=%+.3f btlPast=%.1fcm aim=%+.2fdeg\n",
-         p.in.D, p.in.B, p.in.T, p.in.xBottle, p.in.mpOfs, p.in.btlOfs, 100.0f * p.in.margin, p.in.aimDeg);
+  printf("[SM] PLAN D=%.2f B=%.2f T=%.1f bottle@%.1f  mpOfs=%+.0fmm btlOfs=%+.0fmm btlPast=%.0fmm crab=%+.3fdeg\n",
+         p.in.D, p.in.B, p.in.T, p.in.xBottle, 1000.0f * p.in.mpOfs, 1000.0f * p.in.btlOfs,
+         1000.0f * p.in.margin, p.in.crabDeg);
   if (!p.valid) { printf("[SM] PLAN INVALID: %s\n", p.error); return; }
   printf("[SM]   contact@%.3f  slow@%.3f  push@%.3f  xF=%.3f  xFinal=%.3f  rev=%.3f  path=%.2f m\n",
          p.xContact, p.captureStart, p.pushStart, p.xF, p.xFinal, p.rev, p.path);
@@ -324,8 +327,8 @@ static RunResult executeRun(const RunPlan &p, bool imuOk) {
   };
   // Zeroes the encoder here and now; the heading zero comes from core1. If core1
   // can't do it (IMU stuck), steer encoder-only rather than on a stale heading.
-  const float aimRad = p.in.aimDeg * (float)M_PI / 180.0f;
-  poseSetAimTrim(aimRad);           // before the zeros: every zero starts at -aim
+  const float crabRad = p.in.crabDeg * (float)M_PI / 180.0f;
+  poseSetCrab(crabRad);             // before the zeros: every zero starts at -crab
   if (!poseZeroAtArm()) {
     headingDead = true;
     logEvent(nowMs() - t0, "ZERO FAIL", 0.0f, 0.0f, 0.0f);
@@ -353,7 +356,7 @@ static RunResult executeRun(const RunPlan &p, bool imuOk) {
   bool reZeroPending = !headingDead && HEADING_ZERO_DELAY_MS > 0;   // 0 = settle off
   auto reZero = [&](uint32_t el) {
     reZeroPending = false;
-    const float before = (float)poseGet().theta + aimRad;   // turned since the press (trim removed)
+    const float before = (float)poseGet().theta + crabRad;  // turned since the press (crab offset removed)
     if (poseZeroHeading()) {
       s_rec->rezeroMs   = el;
       s_rec->rezeroTurn = before;
@@ -413,6 +416,7 @@ static RunResult executeRun(const RunPlan &p, bool imuOk) {
   // ---- Motion -----------------------------------------------------------------
   const uint32_t tMove = nowMs();
   r.drove = true;                   // the motor drives from here on
+  RunPlan live = p;                 // the plan as driven: vRev is re-fit at the turnaround
   odoSpeedReset();                  // speed estimate: this core, from first motion
   const float timeoutS = p.delayS + RUN_TIMEOUT_FACTOR * p.tMotion + RUN_TIMEOUT_PAD_S;
   EvState  st  = EvState::CRUISE;
@@ -496,6 +500,18 @@ static RunResult executeRun(const RunPlan &p, bool imuOk) {
         if (ms - turnStartMs >= TURN_MS) {
           dir = -1;
           revAnchor = xMax;         // includes any roll during the turnaround
+          // Close the loop on the clock, once, at the one safe moment: the car is
+          // stationary, the bottle is gone, and both the elapsed time and the
+          // remaining distance are known exactly. Re-fit the reverse speed so the
+          // final stop lands on T, absorbing whatever the forward legs gained or
+          // lost against the time model (clamped to [V_REV_MIN, V_REV_MAX]).
+          // T is judged from the START press (t0, §8.o), not first motion (tMove):
+          // timing the re-fit from tMove made every run end START_SETTLE_S late.
+          // revStartS stays motion-based — the T_BIAS_S report compares it with
+          // the motion model.
+          r.revStartS = (ms - tMove) / 1000.0f;
+          live.v.vRev = planRevSpeedForTime(x - p.xFinal, p.in.T - (ms - t0) / 1000.0f);
+          r.vRevUsed  = live.v.vRev;
           // Start the reverse with the wheels STRAIGHT, not at the forward leg's
           // last angle: in reverse that angle steers the other way, and on a leg
           // shorter than REV_STEER_HOLD_M AimAtTarget would hold it the whole way.
@@ -529,7 +545,7 @@ static RunResult executeRun(const RunPlan &p, bool imuOk) {
         vTarget = speedProfileForward(x, p);
         aUp = (st == EvState::PUSH) ? A_PUSH : A_ACCEL;   // gentle with the bottle
       } else {
-        vTarget = speedProfileReverse(x, p);
+        vTarget = speedProfileReverse(x, live);
         aUp = A_ACCEL;
       }
       // Kick through stiction at each standstill start (launch, start of reverse),
@@ -566,7 +582,10 @@ static RunResult executeRun(const RunPlan &p, bool imuOk) {
       else if (dir * v >= vRef) stallBoost = 0.0f;
       else            stallBoost = std::max(stallBoost - STALL_BOOST_PCT_PER_S * dt, 0.0f);
       pwm = std::max(pwm, stallBoost);
-      if (st == EvState::PUSH && vRef > 0.0f) pwm = std::max(pwm, PUSH_PWM_FLOOR_PCT);
+      if (vRef > 0.0f) {
+        if (st == EvState::PUSH)    pwm = std::max(pwm, PUSH_PWM_FLOOR_PCT);
+        if (st == EvState::REVERSE) pwm = std::max(pwm, REV_PWM_FLOOR_PCT);
+      }
       // PWM 0 on this driver is NOT coasting: with the bridges enabled and both
       // inputs low, both low-side FETs short the motor — a hard dynamic brake.
       // When the speed loop asks for zero (an overshoot), coast instead, or the
@@ -811,10 +830,10 @@ static void report(const RunPlan &p, const RunResult &r) {
   printf("[SM] forward stop: planned %.3f  reached %.3f  (%+.1f cm)\n", p.xF, r.xMax, fwdErrCm);
   // Where the car thinks the bottle's near side ended: the pusher face at the furthest
   // forward point, plus the slide the plan allows for. Scored from the Bottle Line.
-  const float btlPastCm = (r.xMax + L_P_M + S_SLIDE_M - (p.in.D + p.in.B)) * 100.0f;
-  printf("[SM] bottle (est.): near side %.1f cm %s the Bottle Line (aimed %.1f cm past)\n",
-         std::fabs(btlPastCm), btlPastCm >= 0.0f ? "PAST" : "SHORT of",
-         100.0f * (p.in.margin + p.in.btlOfs));
+  const float btlPastMm = (r.xMax + L_P_M + S_SLIDE_M - (p.in.D + p.in.B)) * 1000.0f;
+  printf("[SM] bottle (est.): near side %.0f mm %s the Bottle Line (aimed %.0f mm past)\n",
+         std::fabs(btlPastMm), btlPastMm >= 0.0f ? "PAST" : "SHORT of",
+         1000.0f * (p.in.margin + p.in.btlOfs));
   printf("[SM] final MP:     planned %.3f  encoder %.3f  (%+.1f cm)\n", p.xFinal, r.xEnd, mpErrCm);
   if (r.abort != Abort::None) {
     // An aborted run stopped early: its time and stop positions say nothing about
@@ -827,21 +846,30 @@ static void report(const RunPlan &p, const RunResult &r) {
     printf("[SM] time: run %.2f s (T %.1f)  motion %.2f s (est %.2f)  - simulated, not for T_BIAS_S\n",
            r.runTime, p.in.T, r.motionTime, p.tMotion);
   } else {
-    printf("[SM] time: run %.2f s (T %.1f)  motion %.2f s (est %.2f -> T_BIAS_S would be %+.2f)\n",
-           r.runTime, p.in.T, r.motionTime, p.tMotion,
-           r.motionTime - (p.tMotion - T_BIAS_S));
+    printf("[SM] time: run %.2f s (T %.1f)  motion %.2f s (est %.2f)\n",
+           r.runTime, p.in.T, r.motionTime, p.tMotion);
+    if (r.vRevUsed > 0.0f) {
+      // The reverse leg is re-fit to the clock at the turnaround, so the whole-run
+      // time no longer measures the model error — the turnaround arrival does.
+      // fwdModelS = the model's forward legs + dwell (planMotionTime minus its
+      // reverse term), which is what revStartS stopwatches.
+      const float fwdModelS = planMotionTime(p, p.v) - planRevTime(p.rev, p.v.vRev);
+      printf("[SM] turnaround at %.2f s (model %.2f -> T_BIAS_S would be %+.2f)  rev re-fit %.2f -> %.2f m/s\n",
+             r.revStartS, fwdModelS + T_BIAS_S, r.revStartS - fwdModelS,
+             p.v.vRev, r.vRevUsed);
+    }
     // 1 cm sideways at the Target = atan(0.01 / D), in degrees.
     const float degPerCm = 0.01f / p.in.D * 180.0f / (float)M_PI;
     printf("[SM] The encoder numbers only show what the car THINKS it did. Measure with\n"
            "[SM] a tape and enter the corrections for run 2 (config.h §5 conventions):\n"
-           "[SM]   new MPofs  = %+.3f - (MP position - Target), in m\n"
-           "[SM]                e.g. MP 3 cm beyond the Target -> %+.3f\n"
-           "[SM]   new BtlOfs = %+.3f + (BtlPast %.3f - measured bottle past the line), in m\n"
-           "[SM]                (BtlPast %.1f cm is where you WANT it; BtlOfs fixes the miss)\n"
-           "[SM]   new Aim    = %+.2f + %.3f per cm the MP ended RIGHT of the Target (- per cm LEFT), deg\n"
-           "[SM]                e.g. 3 cm right -> %+.2f\n",
-           p.in.mpOfs, p.in.mpOfs - 0.030, p.in.btlOfs, p.in.margin, 100.0f * p.in.margin,
-           p.in.aimDeg, degPerCm, p.in.aimDeg + 3.0f * degPerCm);
+           "[SM]   new MPofs  = %+.0f - (MP position - Target), in mm\n"
+           "[SM]                e.g. MP 30 mm beyond the Target -> %+.0f\n"
+           "[SM]   new BtlOfs = %+.0f + (BtlPast %.0f - measured bottle past the line), in mm\n"
+           "[SM]                (BtlPast is where you WANT it; BtlOfs fixes the miss)\n"
+           "[SM]   new Crab   = %+.3f + %.3f per cm the MP ended RIGHT of the Target (- per cm LEFT), deg\n"
+           "[SM]                e.g. 3 cm right -> %+.3f\n",
+           1000.0f * p.in.mpOfs, 1000.0f * p.in.mpOfs - 30.0f, 1000.0f * p.in.btlOfs,
+           1000.0f * p.in.margin, p.in.crabDeg, degPerCm, p.in.crabDeg + 3.0f * degPerCm);
   }
   printf("%s", next);
 

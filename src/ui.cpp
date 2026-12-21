@@ -5,7 +5,9 @@
 #include "hardware/gpio.h"
 #include "pico/stdlib.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 
 //==============================================================================
 // Ported from code_ref/main_code (Unphayzed EV kit). Arduino -> Pico changes:
@@ -64,7 +66,14 @@ static void renderEntry(const char *label, const char *unit,
   char valbuf[12];
   snprintf(valbuf, sizeof valbuf, "%.*f", decimals, value);
   snprintf(l0, sizeof l0, "%s%s%s", label, valbuf, unit);
-  snprintf(l1, sizeof l1, "Inc: %.3f", inc);
+  // The step without trailing zeros ("0.25", "0.005", "10"). Not %g: the Pico's
+  // printf pads it to six digits, which overflows the 16-character line.
+  char incbuf[12];
+  snprintf(incbuf, sizeof incbuf, "%.4f", inc);
+  size_t n = strlen(incbuf);
+  while (n > 0 && incbuf[n - 1] == '0') incbuf[--n] = '\0';
+  if (n > 0 && incbuf[n - 1] == '.') incbuf[--n] = '\0';
+  snprintf(l1, sizeof l1, "Inc: %s%s", incbuf, unit);
   lcdClear();
   lcdPrintAt(0, 0, l0);
   lcdPrintAt(0, 1, l1);
@@ -197,29 +206,41 @@ int uiSelectLevel(int current) {
   return uiMenuSelect("Bottle level", items, 3, std::clamp(current, 0, 2));
 }
 
+// The offsets and the bottle margin are entered in whole mm, like the tape
+// measurements they come from, and returned in metres. 1 mm steps first; the dial
+// button cycles to 10 and 50 mm to get there fast.
+static float enterMm(const char *label, float currentM, float loM, float hiM) {
+  static const float incs[] = {1.0f, 10.0f, 50.0f};
+  const float mm = enterValue(label, "mm", std::round(1000.0f * std::clamp(currentM, loM, hiM)),
+                              1000.0f * loM, 1000.0f * hiM, incs, 3, 0);
+  return std::clamp(mm / 1000.0f, loM, hiM);
+}
+
 float uiEnterOffsetM(const char *label, float current) {
-  // mm-level resolution: the vehicle term is 2 pt/cm, so 0.001 m steps are finer
-  // than the scoring granularity and 0.01 m gets you there fast.
-  static const float incs[] = {0.010f, 0.001f, 0.050f};
-  return enterValue(label, "m", std::clamp(current, STOP_OFFSET_MIN_M, STOP_OFFSET_MAX_M),
-                    STOP_OFFSET_MIN_M, STOP_OFFSET_MAX_M, incs, 3, 3);
+  return enterMm(label, current, STOP_OFFSET_MIN_M, STOP_OFFSET_MAX_M);
 }
 
 float uiEnterBottleMarginM(float current) {
-  // Entered in cm (the bottle is scored per cm): 0.5 cm steps get there fast,
-  // 0.1 cm for the last bit. Metres everywhere else.
-  static const float incs[] = {0.5f, 0.1f, 1.0f};
-  const float cm = enterValue("BtlPast:", "cm",
-                              100.0f * std::clamp(current, A_PAST_MIN_M, A_PAST_MAX_M),
-                              100.0f * A_PAST_MIN_M, 100.0f * A_PAST_MAX_M, incs, 3, 1);
-  return std::clamp(cm / 100.0f, A_PAST_MIN_M, A_PAST_MAX_M);
+  return enterMm("BtlPast:", current, A_PAST_MIN_M, A_PAST_MAX_M);
 }
 
-float uiEnterAimDeg(float current) {
-  // 0.05 deg ~ 0.4 cm at 5 m; 0.01 for the last bit; 0.25 to get there fast.
-  static const float incs[] = {0.05f, 0.01f, 0.25f};
-  return enterValue("Aim:", "deg", std::clamp(current, AIM_TRIM_MIN_DEG, AIM_TRIM_MAX_DEG),
-                    AIM_TRIM_MIN_DEG, AIM_TRIM_MAX_DEG, incs, 3, 2);
+float uiEnterDriveSpeed(float current) {
+  static const float incs[] = {0.10f, 0.01f, 0.50f};
+  return enterValue("v:", "m/s", std::clamp(current, CAL_DRIVE_V_MIN, CAL_DRIVE_V_MAX),
+                    CAL_DRIVE_V_MIN, CAL_DRIVE_V_MAX, incs, 3, 2);
+}
+
+float uiEnterDriveDistM(float current) {
+  static const float incs[] = {1.0f, 0.1f};
+  return enterValue("Dist:", "m", std::clamp(current, CAL_DRIVE_D_MIN, CAL_DRIVE_D_MAX),
+                    CAL_DRIVE_D_MIN, CAL_DRIVE_D_MAX, incs, 2, 1);
+}
+
+float uiEnterCrabDeg(float current) {
+  // 0.005 deg ~ 0.6 mm at 7 m; the dial button switches to 0.01 and back.
+  static const float incs[] = {0.005f, 0.01f};
+  return enterValue("Crab:", "deg", std::clamp(current, CRAB_MIN_DEG, CRAB_MAX_DEG),
+                    CRAB_MIN_DEG, CRAB_MAX_DEG, incs, 2, 3);
 }
 
 // The CLK history for uiRotaryStep(). Re-seeded from the ACTUAL pin whenever a

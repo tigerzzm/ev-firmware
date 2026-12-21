@@ -28,7 +28,7 @@ struct RunInputs {
   float mpOfs;    // run-2 correction to the final MP stop, m
   float btlOfs;   // run-2 correction to the forward (bottle) stop, m
   float margin = A_PAST_M;   // bottle's near side past the Bottle Line, m ("BtlPast")
-  float aimDeg = AIM_TRIM_DEG;   // aim trim, deg, + = left ("Aim"); used by the pose, not the plan
+  float crabDeg = CRAB_DEG;      // crab offset, deg, + = car crabs right ("Crab"); used by the pose, not the plan
 };
 
 // Measured car dimensions. Separate from config.h so tests can pass their own.
@@ -72,6 +72,16 @@ float planMotionTime(const RunPlan &p, const SegmentSpeeds &v);
 // acceleration aUp and deceleration aDown. Falls back to a triangle when s is too
 // short to reach vc. Exposed for testing.
 float segmentTime(float s, float v0, float vc, float v1, float aUp, float aDown);
+
+// Reverse-leg model time over `rev` metres at cruise vRev (standstill start,
+// V_REV_END floor into the stop) — the same term planMotionTime uses.
+float planRevTime(float rev, float vRev);
+
+// Turnaround re-plan (closing the clock loop once, at the one safe moment): the
+// reverse speed whose model time over `rev` metres equals tLeft, clamped to
+// [V_REV_MIN, V_REV_MAX]. More spare time than V_REV_MIN can fill -> the run just
+// finishes early; arriving late -> V_REV_MAX (time is only 0.5 pt/s). Pure.
+float planRevSpeedForTime(float rev, float tLeft);
 
 // Bottle centre position for a level index: 0 regional, 1 state, 2 national.
 float bottleXForLevel(int level);

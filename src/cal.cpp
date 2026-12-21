@@ -484,8 +484,10 @@ void calImuTest() {
   float zero = (float)imuYawDeg();
   float lastShown = 1e9f;
   bool lastStart = uiStartPressed(), lastSet = uiSetPressed();
+  uint32_t t0 = to_ms_since_boot(get_absolute_time()), lastLog = t0;
 
   while (true) {
+    const uint32_t now = to_ms_since_boot(get_absolute_time());
     const float yaw = (float)imuYawDeg();
     // Relative to the captured zero, wrapped to +/-180 so it reads naturally
     // rather than jumping 359 -> 0 as you rotate through the wrap point, and with
@@ -502,9 +504,16 @@ void calImuTest() {
       printf("[IMU] yaw=%7.2f  rel=%+7.2f  healthy=%d\n",
              (double)yaw, (double)rel, imuHealthy() ? 1 : 0);
     }
+    // Once a second, serial only, whether or not it moved: leave the car still and
+    // this is the drift test (the redraw above only fires on 0.2 deg changes).
+    if (now - lastLog >= 1000) {
+      lastLog = now;
+      printf("[IMU] t=%6.1f s  yaw=%9.3f  rel=%+8.3f deg\n",
+             (now - t0) / 1000.0, (double)yaw, (double)rel);
+    }
 
     const bool sp = uiStartPressed();
-    if (!lastStart && sp) { zero = yaw; lastShown = 1e9f; }   // press edge = re-zero
+    if (!lastStart && sp) { zero = yaw; lastShown = 1e9f; t0 = now; }   // press edge = re-zero
     lastStart = sp;
 
     const bool st = uiSetPressed();
@@ -626,6 +635,178 @@ void calSteerTest() {
 }
 
 //==============================================================================
+// Straight drive: the encoder scale at a chosen speed (config.h §7)
+//==============================================================================
+struct DriveResult {
+  float vSet, vCruise, dist, encM, S, mpY;
+  long  counts;
+  const char *why;              // nullptr = completed
+};
+static DriveResult s_drives[CAL_DRIVE_HISTORY];
+static int s_drivesN = 0, s_drivesTotal = 0;
+
+static void printDrives() {
+  printf("[DRV] %d drive(s) kept. Encoder scale at that speed = taped MP distance / counts.\n",
+         s_drivesN);
+  for (int i = 0; i < s_drivesN; i++) {
+    const DriveResult &d = s_drives[i];
+    const int no = s_drivesTotal - s_drivesN + i + 1;
+    if (d.why) {
+      printf("[DRV] #%-2d v_set=%.2f  ABORTED: %s (enc %.3f m)\n", no, d.vSet, d.why, d.encM);
+      continue;
+    }
+    printf("[DRV] #%-2d v_set=%.2f cruise=%.3f m/s  counts=%+ld  enc=%.4f m  MP y=%+.1f mm  S=%.2f m2/s\n",
+           no, d.vSet, d.vCruise, d.counts, d.encM, 1000.0f * d.mpY, d.S);
+  }
+}
+
+static void keepDrive(const DriveResult &d) {
+  if (s_drivesN == CAL_DRIVE_HISTORY) {
+    for (int i = 1; i < s_drivesN; i++) s_drives[i - 1] = s_drives[i];
+    s_drivesN--;
+  }
+  s_drives[s_drivesN++] = d;
+  s_drivesTotal++;
+}
+
+void calStraightDrive() {
+  static const char *items[] = {"1 Drive", "2 Print results", "3 Back"};
+  static float vSet = CAL_DRIVE_V_DEFAULT, dist = CAL_DRIVE_D_DEFAULT;
+  printf("\n=== Straight drive ===\n");
+  printf("Rear MP on a start mark, car pointing down a taped line. START, step back: it\n");
+  printf("goes %d s later, drives the distance at the speed, slows and holds. Tape the MP\n",
+         CAL_START_DELAY_S);
+  printf("from the start mark and note the count (LCD). SET aborts a drive.\n\n");
+  printDrives();
+
+  while (true) {
+    const int choice = uiMenuSelect("Straight drive", items, 3);
+    if (choice == 2) return;
+    if (choice == 1) { printDrives(); continue; }
+    if (M_PER_COUNT <= 0.0f) {
+      printf("[DRV] M_PER_COUNT is 0: do the distance calibration first.\n");
+      uiShow("M_PER_COUNT=0", "dist cal first");
+      sleep_ms(UI_MSG_MS);
+      continue;
+    }
+    vSet = uiEnterDriveSpeed(vSet);
+    dist = uiEnterDriveDistM(dist);
+
+    char l1[17], l2[17];
+    snprintf(l1, sizeof l1, "v%.2f %.1fm rdy", vSet, dist);
+    uiShow(l1, "START=go SET=bk");
+    bool backOut = false;
+    while (!uiStartPressed()) {
+      if (uiSetPressed()) { uiWaitSetRelease(); backOut = true; break; }
+      sleep_ms(2);
+    }
+    if (backOut) continue;
+
+    // Distance zeroes at the press, with the MP on the mark, so a nudge while
+    // stepping back is counted just as the tape will see it. The heading zeroes
+    // after the countdown, once the car has settled.
+    odoZero();
+    steerCenter();
+    poseSetCrab(CRAB_DEG * (float)M_PI / 180.0f);
+    poseSetActive(true);                         // core1 keeps the IMU polled
+    for (int left = CAL_START_DELAY_S; left > 0 && !backOut; left--) {
+      snprintf(l2, sizeof l2, "go in %ds SET=bk", left);
+      uiShow(l1, l2);
+      for (int t = 0; t < 1000 && !backOut; t += 2) {
+        if (uiSetPressed()) { uiWaitSetRelease(); backOut = true; }
+        sleep_ms(2);
+      }
+    }
+    if (backOut) { poseSetActive(false); continue; }
+    const bool headingOk = poseZeroHeading();
+    odoSpeedReset();
+
+    // Average speed over the cruise: past the launch ramp, before the slow-down.
+    const float xA = vSet * vSet / (2.0f * A_ACCEL) + 0.2f;
+    const float xB = dist - (vSet * vSet - V_PUSH_END * V_PUSH_END) / (2.0f * A_RELEASE) - 0.2f;
+    const float timeoutS = 1.5f * dist / vSet + 5.0f;
+
+    SpeedLoop loop;
+    loop.reset();
+    float vRef = 0.0f, S = 0.0f, xPrev = 0.0f;
+    uint64_t lastUs = to_us_since_boot(get_absolute_time());
+    const uint32_t t0 = (uint32_t)(lastUs / 1000);
+    uint32_t tA = 0, tB = 0, progMs = t0, encMs = t0;
+    float progX = 0.0f, encX = 0.0f;
+    const char *why = nullptr;
+    HeldButton setHeld;
+    while (true) {
+      const uint64_t us = to_us_since_boot(get_absolute_time());
+      const float    dt = (float)(us - lastUs) * 1e-6f;
+      lastUs = us;
+      const uint32_t ms = (uint32_t)(us / 1000);
+      const float    x  = odoDistanceM();
+      odoSpeedTick(x);
+      const float    v  = odoSpeedMps();
+      S += std::fabs(v) * std::fabs(x - xPrev);
+      xPrev = x;
+      if (x >= dist) break;                          // done: stop on the hold
+      if (tA == 0 && x >= xA) tA = ms;
+      if (tB == 0 && x >= xB) tB = ms;
+      if (x != encX) { encX = x; encMs = ms; }
+      if (std::fabs(x - progX) >= PROGRESS_MIN_M) { progX = x; progMs = ms; }
+      if (setHeld.update(uiSetPressed(), ms))       { why = "SET";         break; }
+      if (x < -WRONG_WAY_M)                         { why = "wrong way";   break; }
+      if (ms - encMs > ENC_DEAD_MS)                 { why = "no encoder";  break; }
+      if (ms - progMs > STALL_ABORT_MS)             { why = "no progress"; break; }
+      if ((ms - t0) / 1000.0f > timeoutS)           { why = "timeout";     break; }
+
+      const float vTarget = std::min(vSet, std::sqrt(V_PUSH_END * V_PUSH_END +
+                                                     2.0f * A_RELEASE * std::max(dist - x, 0.0f)));
+      vRef = speedRateLimit(vTarget, vRef, A_ACCEL, dt);
+      float pwm = std::max(loop.update(vRef, v, dt), PUSH_PWM_FLOOR_PCT);
+      if (ms - t0 < KICK_MS && x < KICK_DONE_M) pwm = std::max(pwm, KICK_PWM);
+      driveForward(pwm);
+
+      float delta = 0.0f;
+      if (headingOk && imuHealthy()) {
+        const Position ro = poseGet();
+        delta = steerLawForward((float)ro.y, (float)ro.theta, std::fabs(v));
+      }
+      steerSetAngle(delta);
+      sleep_us(CONTROL_TICK_US);
+    }
+    // Completed: the hold alone, gentle from V_PUSH_END like a push end. Aborts get
+    // the hard stop, except wrong way: hold only (see calPwmProbe).
+    const bool wrongWay = why && why[0] == 'w';
+    if (why == nullptr) driveHold();
+    else driveBrakeToStop(wrongWay ? 0.0f : ABORT_BRAKE_PWM, ABORT_BRAKE_MAX_MS);
+    sleep_ms(STOP_SETTLE_MS);
+
+    const Position ro = poseGet();
+    poseSetActive(false);
+    DriveResult d{};
+    d.vSet    = vSet;
+    d.dist    = dist;
+    d.counts  = odoSnapshot().net();
+    d.encM    = odoDistanceM();
+    d.S       = S;
+    d.mpY     = (float)(ro.y - ENC_FROM_MP_M * std::sin(ro.theta));
+    d.vCruise = (tA && tB > tA) ? (xB - xA) * 1000.0f / (float)(tB - tA) : 0.0f;
+    d.why     = why;
+    keepDrive(d);
+    printDrives();
+
+    if (why) {
+      snprintf(l2, sizeof l2, "%.2fm %s", d.encM, why);
+      uiShow("ABORTED", l2);
+    } else {
+      snprintf(l1, sizeof l1, "#%d cnt%+ld", s_drivesTotal, d.counts);
+      snprintf(l2, sizeof l2, "v%.2f c%.3f", vSet, d.vCruise);
+      uiShow(l1, l2);
+    }
+    holdResult();                // held where it stopped while you tape it
+    driveCoast();
+    steerCenter();
+  }
+}
+
+//==============================================================================
 // Menu
 //==============================================================================
 void calMenu() {
@@ -637,10 +818,10 @@ void calMenu() {
                                 "3 Servo jog", "4 PWM->speed",
                                 "5 Input test", "6 IMU heading",
                                 "7 Steer response", "8 Sim dry run",
-                                "9 Exit to run"};
+                                "9 Straight drive", "10 Exit to run"};
   printf("\n=== BENCH CALIBRATION MENU ===\n");
   while (true) {
-    switch (uiMenuSelect("Bench menu", items, 9)) {
+    switch (uiMenuSelect("Bench menu", items, 10)) {
       case 0: calEncoderReadout(); break;
       case 1: calMotorTest();      break;
       case 2: calServoTest();      break;
@@ -649,6 +830,7 @@ void calMenu() {
       case 5: calImuTest();        break;
       case 6: calSteerTest();      break;
       case 7: smDryRun();          break;
+      case 8: calStraightDrive();  break;
       default:
         printf("[CAL] leaving calibration\n");
         return;                    // back to whoever called us

@@ -34,19 +34,27 @@
 //==============================================================================
 
 // Metres of ground travel per encoder count of the free roller, FORWARD.
-//   Calibration menu -> "1 Encoder read". START to zero, push a marked 5.000 m
-//   forward by hand; serial prints the constant from the NET count. Don't use the
-//   F or R counts for this: any overshoot-and-ease-back during the push inflates
-//   both and biases the constant low.
+//   Best: bench menu "9 Straight drive" (the car drives itself, so the rear wheels
+//   don't have to back-drive the gearbox): several 8 m drives at 0.2 m/s, tape the
+//   MP from the start mark, M_PER_COUNT = taped metres / count.
+//   Or "1 Encoder read": START to zero, push a marked 5.000 m forward by hand;
+//   serial prints the constant from the NET count. Don't use the F or R counts for
+//   this: any overshoot-and-ease-back during the push inflates both and biases the
+//   constant low.
 //   Encoder is a Signswise 600 P/R optical; the PIO decodes all four quadrature
 //   edges, so one shaft revolution = 600 * 4 = 2400 counts.
 //   Expect ~52,300 counts over 5 m (M_PER_COUNT_THEORY below). Near 26,000 means
 //   2x decoding, near 13,000 means 1x — check the B-phase wiring before trusting
 //   the number.
-// Measured 2026-10-25, net counts over 5.000 m: 51727, 51893, 51906. Median
-// 51893 -> 5 / 51893. (51727 is the odd one out by 0.3%; re-roll to settle it.)
-// 0.8% above M_PER_COUNT_THEORY: the wheel rolls a little bigger than 73.03 mm.
-constexpr float M_PER_COUNT      = 9.6352e-5f;  // 5 m / 51893 counts
+// History: 2026-10-25 by hand, 5.000 m: 51727, 51893, 51906 counts -> 9.6352e-5.
+// 2026-12-04, "9 Straight drive", ten 8.0 m drives (tape / count): 0.2 m/s
+// 9.6494e-5, 0.7 m/s 9.6480e-5, 1.2 m/s 9.6518e-5, 1.6 m/s 9.6535e-5, each to
+// +-0.015%. The hand rolls had read 0.14% too many counts (~11 mm short over 8 m
+// on every run). This is the mean of the six slow drives; at push speeds the
+// encoder wheel slips slightly more (+0.03-0.05% at 1.2-1.6 m/s, 2.5-4 mm over a
+// forward leg), left to MPofs for now.
+// 0.9% above M_PER_COUNT_THEORY: the wheel rolls a little bigger than 73.03 mm.
+constexpr float M_PER_COUNT      = 9.6487e-5f;  // 2026-12-04: straight drives, 0.2 + 0.7 m/s
 
 // REFERENCE ONLY — the value from the specs, not used by the firmware. Front and
 // rear wheels are both 73.03 mm OD and the encoder belt is 1:1, so
@@ -73,11 +81,11 @@ constexpr float M_PER_COUNT_REV  = 0.0f;    // <-- CALIBRATE (or leave 0)
 // Pusher contact face -> rear MP, along the car, metres. The contact face is the
 // deepest point of the pusher's mouth, where the bottle sits when seated. Enters
 // every plan: capture point and forward stop both depend on it.
-constexpr float L_P_M            = 0.488f;  // 2026-10-31: ENC_FROM_MP_M 0.457 + 31 mm
+constexpr float L_P_M            = 0.485f;  // 2026-12-04: taped 485 mm (was 0.488, 2026-10-31)
 
 // Free-roller contact patch -> rear MP, along the car, metres. Turns the pose
 // (which tracks the encoder wheel) into the MP position the reverse steering aims.
-constexpr float ENC_FROM_MP_M    = 0.457f;  // 2026-10-31: WHEELBASE_L_M 0.395 + 62 mm (MP behind rear axle)
+constexpr float ENC_FROM_MP_M    = 0.456f;  // 2026-12-04: taped 456 mm (was 0.457, 2026-10-31: WHEELBASE_L_M 0.395 + 62 mm)
 
 // Servo microseconds per radian of BEAM angle. A SERVO + LINKAGE product:
 //   S x (r_lever sin(theta_l)) / (r_horn sin(theta_h))
@@ -97,7 +105,7 @@ constexpr float SERVO_US_PER_RAD = 2242.0f; // 637 x 88/25; S from the MG90S spe
 // STEER_REV_LAW, §4); sm.cpp refuses to arm with it selected while this is 0.
 // The estimator also uses it to place the roller ahead of the rear axle it tracks
 // (pose_track.h); left at 0 that costs only a few mm of y. Expect ~0.44.
-constexpr float WHEELBASE_L_M    = 0.395f;  // re-measured 2026-10-31 (was 0.438)
+constexpr float WHEELBASE_L_M    = 0.3955f; // 2026-12-04: taped 395.5 mm (was 0.395, 2026-10-31; 0.438 before)
 
 //==============================================================================
 // §2  BENCH-MEASURED HARDWARE NUMBERS
@@ -108,7 +116,14 @@ constexpr float WHEELBASE_L_M    = 0.395f;  // re-measured 2026-10-31 (was 0.438
 // the pose never uses the servo command, so the steering loop just trims out an
 // offset (host sim: 50 us off ~= 1 cm steady y). It matters most with NO IMU,
 // when the centred servo is all that holds the line.
-constexpr int   SERVO_CENTER_US  = 1679;    // 2026-11-08: 4 runs held -0.14/-0.32/-0.17/-0.21 deg on the cruise (1670 by eye)
+// 2026-11-30: 1679 -> 1702. Every run since 2026-11-08 held -0.53..-0.74 deg
+// (~-0.6, i.e. right) through the steady PUSH, so the Stanley law (proportional
+// only) sat ~9 mm left of its line to make that steer, and more at higher speed
+// (y = tan(delta) (v + 0.2) / STEER_KC). +0.6 deg x 2242 us/rad x STEER_DIR_SIGN
+// = +23 us. The cruise-based "servo trim" report missed it: the cruise is now too
+// short and fast to settle. Re-check CRAB_DEG after this: it absorbed ~4 mm of it.
+// History: 1670 by eye; 2026-11-08 -> 1679 from 4 slow cruises (-0.14/-0.32/-0.17/-0.21 deg).
+constexpr int   SERVO_CENTER_US  = 1702;
 // Hard pulse limits, absolute. Nothing — run, steering law or servo jog — ever
 // sends a pulse outside them (steerWriteUs()). Set on the bench 2026-10-31 for
 // the changed geometry: NOT symmetric about the centre (1670 - 410 / + 260).
@@ -197,13 +212,21 @@ constexpr int     ODO_FRESH_SPIN      = 200;   // runs with IRQs off: keep it sh
 constexpr float    KICK_PWM    = 16.0f;   // ~1.5x the floor start: 11% at 10 kHz (10% won't), 2026-11-07
 constexpr uint32_t KICK_MS     = 250;
 constexpr float    KICK_DONE_M = 0.01f;
-// Push-leg power floor. At 10 kHz, duty below what the speed needs BRAKES the motor
+// Approach power floors, push and reverse legs, applied only while the leg is still
+// meant to be moving. At 10 kHz, duty below what the speed needs BRAKES the motor
 // (shorted in the off-time). At the end of the push ramp the speed loop cut to ~7%
 // whenever the car ran a touch fast; it then braked to a stop, rocked back and
 // needed the stall boost, lurching 6-8 mm past xF (3 runs, 2026-11-07/08; raising
-// V_PUSH_END did not help). Holding >= this while pushing keeps it rolling (~0.11
-// m/s unloaded). Push leg only, while it is still meant to be moving.
-constexpr float    PUSH_PWM_FLOOR_PCT = 8.5f;
+// V_PUSH_END did not help). 8.5% kept it rolling then (~0.11 m/s unloaded).
+// 2026-12-01: push 8.5 -> 9, and the reverse leg (which had no floor) gets one.
+// On all 5 runs that night one or both approaches sagged to 0.01-0.05 m/s just
+// before the stop; breaking free again takes ~11%, so the car stuttered. Over 11
+// runs (11-29..12-01) the final MP ended -0.2..-0.5 cm when the reverse stop fired
+// at 0.03-0.05 m/s, -0.1..+0.3 cm at a steady 0.06-0.10. 9% holds ~0.14 m/s on a
+// fresh pack (SPEED_FF_TABLE), a little above V_PUSH_END / V_REV_END; the push
+// still sagged at 8.5%, so if 9 does too, try 10.
+constexpr float    PUSH_PWM_FLOOR_PCT = 9.0f;
+constexpr float    REV_PWM_FLOOR_PCT  = 9.0f;
 
 // ---- Stopping ---------------------------------------------------------------
 // Final stop (end of the reverse leg): drive the OPPOSITE way at this duty until
@@ -372,10 +395,16 @@ constexpr float SEAT_MARGIN_M  = 0.03f;  // stay slow this far past contact
 constexpr uint32_t TURN_MS     = 400;
 
 // ---- Timing -----------------------------------------------------------------
-// Start delay = T - t_motion_est. T_BIAS_S corrects the motion-time model:
-// set it to (measured motion time - estimated) averaged over a few full runs
-// (both are printed after every run).
-constexpr float T_BIAS_S = 0.4f;
+// T_BIAS_S corrects the motion-time model when the planner picks the speeds.
+// Since the turnaround re-plan (sm.cpp) re-fits the reverse leg to the remaining
+// clock, a model error no longer reaches the final time — it only shifts where in
+// [V_REV_MIN, V_REV_MAX] the reverse speed lands. So this now holds the FORWARD
+// model error: set it from the "turnaround at ... T_BIAS_S would be" line, which
+// is printed after every real run. 2026-11-15: 0.4 -> 0. The +0.4 was measured on
+// fast runs (cruise 1.6, motor saturating); slow runs measured -0.08..-0.19, and
+// with the reverse absorber the safe centre is 0. Fast runs arrive late at the
+// turnaround and claw back at V_REV_MAX; re-measure before a speed-critical event.
+constexpr float T_BIAS_S = 0.0f;
 // Fixed start delay, every run: the car stands braked, the heading is zeroed at the
 // end of it, THEN the motor starts. The pencil press can rock the car; a zero taken
 // at the press would lock that twist in as "straight". The plan fits the driving
@@ -385,7 +414,9 @@ constexpr float T_BIAS_S = 0.4f;
 // from 8 ms after the press to 1 s, so the press does not rock the car and the
 // second zero changed nothing. 0 = no settle and no second zero: the motor starts
 // as soon as the plan allows (a delay remains only when T has time to spare).
-constexpr float START_SETTLE_S = 0.0f;
+// 2026-11-15: 0 -> 0.1 (also re-enables the second heading zero, at 100 ms).
+// 2026-11-16: 0.1 -> 0.5.
+constexpr float START_SETTLE_S = 0.5f;
 // Planner numerics (plan.cpp): bisection steps when finding the smallest speed-up
 // (30 halvings of a <3x range: ~1e-9, far below anything physical), and the slack
 // allowed when deciding a plan "fits" inside T.
@@ -403,8 +434,9 @@ constexpr uint32_t TELEM_PERIOD_MS = 50;
 constexpr int      TELEM_CAPACITY  = 800;
 // Runs kept in RAM (sm.cpp), each with its settings, record and event log, so
 // several can be made unplugged and printed together (START at the result
-// screen). 5 x ~33 KB of the RP2040's 264 KB. Lost at power-off.
-constexpr int      RUN_HISTORY     = 5;
+// screen). 6 x ~33 KB of the RP2040's 264 KB (5 -> 6 on 2026-11-30 so a 3 + 3
+// test set prints in one go; ~50 KB stays free). Lost at power-off.
+constexpr int      RUN_HISTORY     = 6;
 // Start-delay heading watch: a heading step within this long of the START zero is
 // reported as a possible press nudge; after it, the slope is reported as drift.
 constexpr uint32_t TELEM_NUDGE_WINDOW_MS = 1000;
@@ -493,37 +525,44 @@ constexpr float R_BOTTLE_M = 0.033f;
 // Bottle margin: aim the bottle's NEAR side this far past the Bottle Line's near
 // edge. Fully past earns -20 (§5.f) and each cm past costs 1 pt, so aim just
 // past: about 2x the run-to-run bottle scatter (1 pt/cm vs the -20 cliff). Set at
-// setup ("BtlPast:", in cm on the LCD, kept between runs); this is the value it
+// setup ("BtlPast:", in mm on the LCD, kept between runs); this is the value it
 // starts at. 2026-11-09: 5 cm -> 0. Aimed at 0, the bottle still ended past on
 // every taped run (0.2-1.7 cm): it always carries on a little past the pusher.
 constexpr float A_PAST_M     = 0.00f;
 constexpr float A_PAST_MIN_M = 0.00f;
 constexpr float A_PAST_MAX_M = 0.15f;
 
-// Aim trim, degrees, + = LEFT: the car treats the centreline as this far left of
-// the direction it pointed at the heading zero, and steers onto it. Corrects a
-// FIXED angle between "straight ahead" and the real track: a sight not parallel to
-// the car's travel, or a skewed rear axle (thrust line). Set at setup ("Aim:",
-// kept between runs); this is the value it starts at. 2026-11-08: six runs ended
+// Crab offset, degrees, + = the car CRABS RIGHT (was "Aim trim", renamed
+// 2026-11-30). The car slides this far right of the heading the IMU reports, and
+// the encoder + IMU can't feel it; to cancel it the car steers onto a line this
+// far LEFT of the direction it pointed at the heading zero. Because the crab and
+// the cancelling tilt are both angles, one value holds at every D. Also absorbs a
+// fixed sighting error at START, if there is one. Set at setup ("Crab:", kept
+// between runs); this is the value it starts at.
+// 2026-11-29/30, D 8, 0.7 m/s push, no bottle: 0.30 -> MP 13.7 mm RIGHT (x3),
+// 0.40 -> 5 / 7 mm LEFT (a third, 16 mm, was a bad placement): crab ~0.37-0.40.
+// The car's own pose was identical on both days. Older history (as Aim trim):
+// 2026-11-08: six runs ended
 // 1.5-5 cm RIGHT at D 5 m (the last three 4.5-5) with or without the bottle; the
 // START press (0.00 deg) and IMU drift (< 0.01 deg/s) were ruled out -> ~0.55 deg.
 // 2026-11-09, D 6 runs at 0.6-1.5 m/s: 0.55 -> ~4 cm LEFT, 0.45 -> 1.7 cm LEFT,
 // 0.30 -> 1.0 cm LEFT (each implies ~0.2-0.3). The slow D 5 runs implied ~0.5;
 // 0.30 is the middle. Run-to-run scatter is ~ +/-0.2 deg.
 // After a run: add 0.573/D deg per cm the MP ended RIGHT (0.115 at D 5 m).
-constexpr float AIM_TRIM_DEG     = 0.30f;
-constexpr float AIM_TRIM_MIN_DEG = -3.0f;
-constexpr float AIM_TRIM_MAX_DEG =  3.0f;
+constexpr float CRAB_DEG     = 0.40f;   // 2026-12-04: 0.30 -> 0.40 (Dec 1, no bottle: ~0.42; Dec 3, bottle: 0.31-0.43)
+constexpr float CRAB_MIN_DEG = -3.0f;
+constexpr float CRAB_MAX_DEG =  3.0f;
 // How far the bottle slides on after the pusher stops. ~0 with a gentle release.
 constexpr float S_SLIDE_M = 0.0f;      // <-- MEASURE on a competition-like floor
 
-// Run-2 corrections. The better of two runs counts, so run 1 calibrates run 2.
+// Run-2 corrections, entered in mm on the LCD ("MPofs:", "BtlOfs:"), stored in
+// metres. The better of two runs counts, so run 1 calibrates run 2.
 // Each is a CHANGE to the value already set (the dial keeps the last one):
-//   MP offset:     measure where the rear MP stopped. Stopped 3 cm BEYOND the
-//                  Target (bottle side) -> subtract 0.030; 2 cm short (Start side)
-//                  -> add 0.020. From 0 that gives -0.030 / +0.020.
-//   Bottle offset: + pushes the bottle further. Bottle near side 2 cm short of
-//                  where you wanted it -> add 0.020.
+//   MP offset:     measure where the rear MP stopped. Stopped 30 mm BEYOND the
+//                  Target (bottle side) -> subtract 30; 20 mm short (Start side)
+//                  -> add 20. From 0 that gives -30 / +20.
+//   Bottle offset: + pushes the bottle further. Bottle near side 20 mm short of
+//                  where you wanted it -> add 20.
 // Both apply to their own stop only: the MP offset never moves the forward stop,
 // and the bottle offset never moves the final MP stop.
 constexpr float STOP_OFFSET_MIN_M = -0.50f;
@@ -653,7 +692,7 @@ constexpr uint32_t LCD_I2C_TIMEOUT_US = 2000;
 constexpr uint32_t HEARTBEAT_MS = 500;   // toggle interval; 0 disables
 
 // ---- Steering servo --------------------------------------------------------
-// GP5 = PWM slice 2 channel B. Slice 2 channel A is GP4 (START), a plain GPIO
+// GP5 = PWM slice 2 channel B. Slice 2 channel A is GP4 (SET), a plain GPIO
 // input — so the servo owns the slice. V+ from the 5 V rail, never 3V3.
 #define SERVO_SIG_PIN       5   // GP5  (pin 7)   50 Hz, SERVO_MIN_US..SERVO_MAX_US
 
@@ -661,8 +700,10 @@ constexpr uint32_t HEARTBEAT_MS = 500;   // toggle interval; 0 disables
 #define DIAL_CLK_PIN        2   // GP2  (pin 4)
 #define DIAL_DT_PIN         3   // GP3  (pin 5)
 #define DIAL_BTN_PIN       22   // GP22 (pin 29)  cycles the increment
-#define START_BTN_PIN       4   // GP4  (pin 6)   #2-pencil trigger, VERTICAL only
-#define SET_BTN_PIN        19   // GP19 (pin 25)  confirm / abort / hold-for-bench
+// 2026-11-15: START and SET swapped pins (were START=GP4, SET=GP19) — swap the
+// two switches' wiring to match, or the pencil presses SET.
+#define START_BTN_PIN      19   // GP19 (pin 25)  #2-pencil trigger, VERTICAL only
+#define SET_BTN_PIN         4   // GP4  (pin 6)   confirm / abort / hold-for-bench
 
 //==============================================================================
 // §7  BENCH TOOLS — calibration mode (cal.cpp)
@@ -682,6 +723,19 @@ constexpr float CAL_REF_LENGTH_M = 5.000f;
 // "7 Steer response", REV mode: the target sits this far behind where the MP was
 // when the pose was zeroed, so the reverse law has something to aim at.
 constexpr float CAL_STEER_REV_TARGET_M = 1.0f;
+// "9 Straight drive": the encoder scale at a chosen speed. The car drives the
+// dialled distance (by its own encoder) straight at the dialled speed, slows like
+// a push end and holds; tape the rear MP from the start mark and divide by the
+// count shown. No bottle, turnaround or reverse, so drives at several speeds
+// isolate the speed-dependent encoder-wheel slip, and the slow end gives the
+// no-slip scale. Steers with the run's forward law on a CRAB_DEG line.
+constexpr float CAL_DRIVE_V_DEFAULT = 0.20f;   // m/s
+constexpr float CAL_DRIVE_V_MIN     = 0.15f;   // the 9% push floor holds ~0.14 m/s
+constexpr float CAL_DRIVE_V_MAX     = 1.60f;
+constexpr float CAL_DRIVE_D_DEFAULT = 8.0f;    // m
+constexpr float CAL_DRIVE_D_MIN     = 1.0f;
+constexpr float CAL_DRIVE_D_MAX     = 10.0f;
+constexpr int   CAL_DRIVE_HISTORY   = 24;      // results kept (until power-off), oldest dropped
 
 // "8 Sim dry run": a full run with the WHEELS UP. The encoder is replaced by a
 // simulated one (odo_sim.h) driven by the motor command, so the whole sequence —

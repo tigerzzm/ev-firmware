@@ -17,8 +17,8 @@ static HeadingTrack s_track;
 // IMU yaw (rad) at the heading zero. Written by whichever core performs the zero,
 // read by core1 outside the mutex, so it is atomic.
 static std::atomic<float> s_headingOffsetRad{0.0f};
-// Aim trim (rad, + = left), subtracted from every heading: see poseSetAimTrim().
-static std::atomic<float> s_aimTrimRad{0.0f};
+// Crab offset (rad, + = car crabs right), subtracted from every heading: see poseSetCrab().
+static std::atomic<float> s_crabRad{0.0f};
 // Last odo distance (m), for ds. Owned by core1 while the estimator is active;
 // core0 writes it only while inactive (the seq_cst store of s_active publishes it).
 static float    s_lastDist = 0.0f;
@@ -46,9 +46,9 @@ static void zeroPose(float yawDeg) {
   mutex_enter_blocking(&s_lock);
   s_lastDist = odoDistanceM();
   s_headingOffsetRad.store((float)utils::degToRad(yawDeg));
-  // The rear MP is on the centreline; the body points -trim off it, so the roller
-  // (ENC_FROM_MP_M ahead of the MP) starts slightly to that side.
-  const double th0 = -(double)s_aimTrimRad.load();
+  // The rear MP is on the centreline; the body points -crab off the track's x axis,
+  // so the roller (ENC_FROM_MP_M ahead of the MP) starts slightly to that side.
+  const double th0 = -(double)s_crabRad.load();
   const double xr = s_lastDist + ENC_FROM_MP_M * std::cos(th0);
   const double yr = ENC_FROM_MP_M * std::sin(th0);
   s_state = Position{xr, yr, th0};
@@ -56,7 +56,7 @@ static void zeroPose(float yawDeg) {
   mutex_exit(&s_lock);
 }
 
-void poseSetAimTrim(float rad) { s_aimTrimRad.store(rad); }
+void poseSetCrab(float rad) { s_crabRad.store(rad); }
 
 static bool zeroHeadingNow();
 
@@ -140,7 +140,7 @@ static void updateActive() {
 
   const double rawRad = utils::degToRad(yawDeg);
   const double theta  = utils::angleError(
-      HEADING_SIGN * (rawRad - (double)s_headingOffsetRad.load()) - (double)s_aimTrimRad.load(),
+      HEADING_SIGN * (rawRad - (double)s_headingOffsetRad.load()) - (double)s_crabRad.load(),
       0.0, true);
 
   const float dist = odoDistanceM();

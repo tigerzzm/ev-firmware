@@ -23,14 +23,18 @@ float uiEnterBottleLineM(float current);   // Bottle Line Distance B, [1.00, 3.0
 float uiEnterTimeS(float current);         // Target Time T, [10.0, 20.0]
 int   uiSelectLevel(int current);          // 0 regional 2.0 m, 1 state, 2 national
 
-// Run-2 correction, metres, [STOP_OFFSET_MIN_M, STOP_OFFSET_MAX_M]. `label` is the
-// LCD prefix ("MPofs:" or "BtlOfs:"); see config.h §5 for the sign conventions.
+// Run-2 correction, entered in mm on the LCD, returned in metres,
+// [STOP_OFFSET_MIN_M, STOP_OFFSET_MAX_M]. `label` is the LCD prefix ("MPofs:" or
+// "BtlOfs:"); see config.h §5 for the sign conventions.
 float uiEnterOffsetM(const char *label, float current);
-// Bottle margin "BtlPast:", entered in CM on the LCD, returned in metres,
+// Bottle margin "BtlPast:", entered in mm on the LCD, returned in metres,
 // [A_PAST_MIN_M, A_PAST_MAX_M] (config.h §5).
 float uiEnterBottleMarginM(float current);
-// Aim trim "Aim:", degrees, + = left, [AIM_TRIM_MIN_DEG, AIM_TRIM_MAX_DEG] (config.h §5).
-float uiEnterAimDeg(float current);
+// Crab offset "Crab:", degrees, + = car crabs right, [CRAB_MIN_DEG, CRAB_MAX_DEG] (config.h §5).
+float uiEnterCrabDeg(float current);
+// "9 Straight drive" (cal.cpp): speed m/s and distance m, ranges in config.h §7.
+float uiEnterDriveSpeed(float current);
+float uiEnterDriveDistM(float current);
 
 // Two full 16-character lines WITHOUT lcdClear() and WITHOUT printf — for live
 // screens. Shorter strings are space-padded so nothing stale is left behind. An
