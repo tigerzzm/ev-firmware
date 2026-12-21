@@ -247,19 +247,19 @@ footer { color: var(--muted); font-size: 13px; border-top: 1px solid var(--rule)
     <li>
       <div class="step-body">
         <h3>Enter the targets</h3>
-        <p>Turn the dial to change a value, press the dial to change the step, press SET to confirm. Every value starts from what the last run used.</p>
+        <p>Turn the dial to change a value, press the dial to change the step (offsets: 1 → 10 → 50 mm; Crab: 0.005 ↔ 0.01°), press SET to confirm. Every value starts from what the last run used.</p>
         <dl class="ranges">
           <dt>D</dt><dd>Target Distance, 5.00–9.00 m</dd>
           <dt>B</dt><dd>Bottle Line past the Target, 1.00–3.00 m</dd>
           <dt>T</dt><dd>Target Time, 10.0–20.0 s in 0.5 s steps</dd>
           <dt>Level</dt><dd>Regional 2.0 m · State 3.0 m · National 4.0 m</dd>
-          <dt>MPofs</dt><dd>0.000 on run 1 (see Run 2 corrections)</dd>
-          <dt>BtlOfs</dt><dd>0.000 on run 1</dd>
-          <dt>BtlPast</dt><dd>bottle margin past the line, cm (starts 0.0)</dd>
-          <dt>Aim</dt><dd>aim trim, deg, + = left (starts 0.55); +0.573/D per cm the MP ended right</dd>
+          <dt>MPofs</dt><dd>mm, 0 on run 1 (see Run 2 corrections)</dd>
+          <dt>BtlOfs</dt><dd>mm, 0 on run 1</dd>
+          <dt>BtlPast</dt><dd>bottle margin past the line, mm (starts 0)</dd>
+          <dt>Crab</dt><dd>crab offset, deg, + = car crabs right (starts 0.40; ~0.37–0.43 measured); +0.573/D per cm the MP ended right</dd>
         </dl>
       </div>
-      <div class="lcd" role="img" aria-label="LCD: D:7.00m. Inc: 0.250"><span>D:7.00m</span><span>Inc: 0.250</span></div>
+      <div class="lcd" role="img" aria-label="LCD: D:7.00m. Inc: 0.25m"><span>D:7.00m</span><span>Inc: 0.25m</span></div>
     </li>
     <li>
       <div class="step-body">
@@ -309,11 +309,11 @@ footer { color: var(--muted); font-size: 13px; border-top: 1px solid var(--rule)
     <table>
       <thead><tr><th>Last run result</th><th>Change by</th></tr></thead>
       <tbody>
-        <tr><td>Rear MP 3 cm <b>beyond</b> the Target (bottle side)</td><td><code>MPofs − 0.030</code></td></tr>
-        <tr><td>Rear MP 2 cm <b>short</b> of the Target (Start side)</td><td><code>MPofs + 0.020</code></td></tr>
-        <tr><td>Bottle's near side 2 cm short of where you want it</td><td><code>BtlOfs + 0.020</code></td></tr>
-        <tr><td>Bottle not fully past the line</td><td><code>BtlOfs</code> + the shortfall + 0.020</td></tr>
-        <tr><td colspan="2">Example: run 1 used <code>MPofs −0.020</code> and the MP still ended 1 cm beyond. Enter <code>−0.030</code>, not −0.010.</td></tr>
+        <tr><td>Rear MP 30 mm <b>beyond</b> the Target (bottle side)</td><td><code>MPofs − 30</code></td></tr>
+        <tr><td>Rear MP 20 mm <b>short</b> of the Target (Start side)</td><td><code>MPofs + 20</code></td></tr>
+        <tr><td>Bottle's near side 20 mm short of where you want it</td><td><code>BtlOfs + 20</code></td></tr>
+        <tr><td>Bottle not fully past the line</td><td><code>BtlOfs</code> + the shortfall + 20</td></tr>
+        <tr><td colspan="2">Example: run 1 used <code>MPofs −20</code> and the MP still ended 10 mm beyond. Enter <code>−30</code>, not −10.</td></tr>
       </tbody>
     </table>
   </div>
@@ -328,7 +328,7 @@ footer { color: var(--muted); font-size: 13px; border-top: 1px solid var(--rule)
   <div class="table-wrap">
     <table class="fill-in">
       <thead>
-        <tr><th class="rowhead"></th><th>D (m)</th><th>B (m)</th><th>T (s)</th><th>Level</th><th>MPofs</th><th>BtlOfs</th><th>MP off (cm)</th><th>Bottle (cm)</th><th>Time (s)</th></tr>
+        <tr><th class="rowhead"></th><th>D (m)</th><th>B (m)</th><th>T (s)</th><th>Level</th><th>MPofs (mm)</th><th>BtlOfs (mm)</th><th>MP off (cm)</th><th>Bottle (cm)</th><th>Time (s)</th></tr>
       </thead>
       <tbody>
         <tr><td class="rowhead">Practice</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
@@ -459,7 +459,7 @@ delay   = T − estimated driving time        the car waits this long, then driv
   <p>Do these in order; each step depends on the ones before it. Put each value in <code>src/config.h</code>, rebuild and reflash. Open the bench menu by holding SET at power-on, or for 2 s at <b>EV ready</b>.</p>
   <ul class="menu" aria-label="Bench menu">
     <li>1 Encoder read</li><li>2 Motor test</li><li>3 Servo jog</li><li>4 PWM-&gt;speed</li>
-    <li>5 Input test</li><li>6 IMU heading</li><li>7 Steer response</li><li>8 Sim dry run</li><li>9 Exit to run</li>
+    <li>5 Input test</li><li>6 IMU heading</li><li>7 Steer response</li><li>8 Sim dry run</li><li>9 Straight drive</li><li>10 Exit to run</li>
   </ul>
   <div class="table-wrap">
     <table class="cal">
@@ -478,7 +478,7 @@ delay   = T − estimated driving time        the car waits this long, then driv
         <tr><td class="num">11</td><td><code>KICK_PWM</code></td><td>Menu 2: comfortably above the lowest duty that moves the car, both ways</td><td class="value"></td></tr>
         <tr><td class="num">12</td><td><code>SPEED_FF_TABLE</code></td><td>Menu 4 on a charged pack: one {speed, PWM} point per reading, 11% to top speed</td><td class="value"></td></tr>
         <tr><td class="num">13</td><td><code>WHEELBASE_L_M</code></td><td>Tape, axle centre to axle centre. Pure pursuit only.</td><td class="value"></td></tr>
-        <tr><td class="num">14</td><td><code>T_BIAS_S</code></td><td>After several full runs: serial prints "T_BIAS_S would be …"; average it</td><td class="value"></td></tr>
+        <tr><td class="num">14</td><td><code>T_BIAS_S</code></td><td>Forward model only (reverse re-fits to the clock at the turnaround): average the "turnaround at … T_BIAS_S would be …" lines</td><td class="value"></td></tr>
       </tbody>
     </table>
   </div>

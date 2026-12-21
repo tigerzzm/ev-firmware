@@ -54,8 +54,8 @@ Bench menu
 > 1 Encoder read     6 IMU heading
   2 Motor test       7 Steer response
   3 Servo jog        8 Sim dry run
-  4 PWM->speed       9 Exit to run
-  5 Input test
+  4 PWM->speed       9 Straight drive
+  5 Input test      10 Exit to run
 ```
 
 Open the serial monitor first; most output goes there. Do these **in order**.
@@ -209,7 +209,8 @@ These follow `design/EV_Detailed_Design.md` §5, steps 4–10. The constants are
 | Push at high speed without tipping | `V_PUSH_MAX`, `A_PUSH`, `A_RELEASE` |
 | Bottle slide after the stop | `S_SLIDE_M`, `A_PAST_M` |
 | Reverse stop scatter | `STEER_KR` (aim-at-target) or `PP_LOOKAHEAD_M` (pure pursuit), `V_REV_END`, `FINAL_BRAKE_PWM` |
-| Motion time over many runs | `T_BIAS_S` (printed after each run) |
+| Stutter (stop-start) just before either stop | `PUSH_PWM_FLOOR_PCT`, `REV_PWM_FLOOR_PCT`: the log's `pwm` should stay at the floor and `v` should not sag toward 0 before the stop |
+| Motion time over many runs | `T_BIAS_S` — the reverse leg is re-fit to the clock at the turnaround, so the final time self-corrects; this constant only tunes the forward model (the "turnaround at … T_BIAS_S would be" line after each run) |
 
 ## 1.7 Bench dry run (menu 8), wheels up
 
@@ -238,6 +239,30 @@ model. Its times are never used for `T_BIAS_S`. Turn the car by hand while it
 If the **real** encoder sees 2 cm of travel (`SIM_REAL_MOTION_M`), the car is on
 the floor: it brakes and shows `ABORT on floor?`.
 
+## 1.8 Encoder scale at speed (menu 9 Straight drive)
+
+The encoder wheel slips a little more the faster the car goes, so the distance per
+count depends on speed. This measures it directly: the car drives itself straight
+at a speed you choose, with no bottle, turnaround or reverse mixed in. The slowest
+drives give the no-slip scale; the faster ones give the speed correction.
+
+1. Tape a line on the floor, longer than the drive (8 m drive: ~9.5 m of floor).
+   Mark a start point on it.
+2. Menu **9 Straight drive** → **1 Drive**. Dial the speed (`v:`, m/s) and the
+   distance (`Dist:`, m; 8.0 is a good default).
+3. Put the rear MP exactly on the start mark, the car pointing along the line.
+   Press **START** (the distance zeroes now) and step back without touching the car.
+4. After the countdown it drives the distance by its own encoder at that speed
+   (steering on, the `CRAB_DEG` line), slows like a push end and holds.
+5. The LCD shows `#n cnt…` (the count) and `v… c…` (set and measured cruise speed).
+   **Tape the MP from the start mark** along the line, and write down both.
+   SET or START releases the car.
+
+Encoder scale at that speed = taped distance ÷ count. Serial keeps every drive's
+result until power-off (`2 Print results` reprints them), so plug in at the end of
+the session and everything comes across at once. A good set: 2–3 drives each at
+0.2, 0.7, 1.2 and 1.4 m/s.
+
 ---
 
 # Part 2 — Firing a run
@@ -253,17 +278,20 @@ value starts from what the last run used.
 | `B:` | Bottle Line Distance past the Target | 1.00–3.00 m |
 | `T:` | Target Time | 10.0–20.0 s (0.5 s steps) |
 | `Bottle level` | Regional 2.0 m / State 3.0 m / National 4.0 m | menu |
-| `MPofs:` | Final MP correction. **`0.000` on run 1** | ±0.50 m |
-| `BtlOfs:` | Bottle push correction. **`0.000` on run 1** | ±0.50 m |
-| `BtlPast:` | How far past the Bottle Line to aim the bottle's near side (the margin), **in cm**. Starts at `0.0`: aimed at the line, the bottle still ends a little past it (it carries on past the pusher) | 0.0–15.0 cm |
-| `Aim:` | Aim trim, **degrees, + = left**: the car steers onto a line this far left of where it pointed at START. Corrects a fixed sight or thrust-line angle. Starts at `0.55`. After a run, add 0.115° per cm (at D 5 m; 0.573/D in general) the MP ended **right** of the Target, subtract per cm **left**; the report prints the number | −3.00 to +3.00° |
+| `MPofs:` | Final MP correction, **in mm**. **`0` on run 1** | ±500 mm |
+| `BtlOfs:` | Bottle push correction, **in mm**. **`0` on run 1** | ±500 mm |
+| `BtlPast:` | How far past the Bottle Line to aim the bottle's near side (the margin), **in mm**. Starts at `0`: aimed at the line, the bottle still ends a little past it (it carries on past the pusher) | 0–150 mm |
+| `Crab:` | Crab offset (was `Aim:`), **degrees, + = the car crabs right**: the car slides this far right of its IMU heading without feeling it, so it steers onto a line this far **left** of where it pointed at START to cancel it. One value holds at every D. Starts at `0.40` (`CRAB_DEG`); tape runs Nov 29–Dec 1 (no bottle) put it at ~0.37–0.43. After a run, add 0.573/D ° per cm (0.072 at D 8 m) the MP ended **right** of the Target, subtract per cm **left**; the report prints the number | −3.00 to +3.00° |
 
-Press the dial to cycle the step size (0.25 regional → 0.10 state → 0.01 nationals).
+Press the dial to cycle the step size: for `D:` and `B:`, 0.25 regional → 0.10 state →
+0.01 nationals; for `MPofs:`, `BtlOfs:` and `BtlPast:`, 1 mm → 10 mm → 50 mm (each
+starts at 1 mm); for `Crab:`, 0.005° ↔ 0.01° (starts at 0.005°, shown to three
+decimals, e.g. `0.405`). The LCD's second line shows the step, e.g. `Inc: 1mm`.
 The LCD then shows the forward stop, reverse length and start delay, and serial prints
 the full plan:
 
 ```
-[SM] PLAN D=7.00 B=2.00 T=15.0 bottle@2.0  mpOfs=+0.000 btlOfs=+0.000
+[SM] PLAN D=7.00 B=2.00 T=15.0 bottle@2.0  mpOfs=+0mm btlOfs=+0mm btlPast=0mm crab=+0.400deg
 [SM]   contact@1.417  slow@1.267  push@1.447  xF=8.500  xFinal=7.000  rev=1.500  path=10.00 m
 [SM]   v cruise=1.60 push=1.06 rev=0.80 m/s  motion~15.00 s  delay=0.00 s
 ```
@@ -341,7 +369,7 @@ Under it, a summary says whether the steering ran the whole time, how far off th
 line the pose went, and suggests a `SERVO_CENTER_US` trim from the average steering
 command on the steady cruise.
 
-**Getting the logs after untethered runs.** The car keeps the **last 5 runs** in RAM
+**Getting the logs after untethered runs.** The car keeps the **last 6 runs** in RAM
 (`RUN_HISTORY`), each with its settings, record and event log, until the car is
 switched off. So you can do several runs unplugged and read them together. At the
 result screen (or `EV ready`), plug in USB — the Pico does not reset — and run,
@@ -373,18 +401,18 @@ last run used. Serial prints the new values for you after every run.
 
 | Last run finished | Change the offset by | From 0 that is |
 |---|---|---|
-| Rear MP 3 cm **beyond** the Target (bottle side) | `MPofs` − 0.030 | `-0.030` |
-| Rear MP 2 cm **short** (Start side) | `MPofs` + 0.020 | `+0.020` |
-| Bottle's near side 2 cm short of where you want it | `BtlOfs` + 0.020 | `+0.020` |
-| Bottle not fully past the line | `BtlOfs` + the shortfall + 0.020 | |
+| Rear MP 30 mm **beyond** the Target (bottle side) | `MPofs` − 30 | `-30` |
+| Rear MP 20 mm **short** (Start side) | `MPofs` + 20 | `+20` |
+| Bottle's near side 20 mm short of where you want it | `BtlOfs` + 20 | `+20` |
+| Bottle not fully past the line | `BtlOfs` + the shortfall + 20 | |
 
 `BtlPast` is where you **want** the bottle; `BtlOfs` corrects where it actually went.
 After a run: new `BtlOfs` = old `BtlOfs` + (`BtlPast` − measured bottle past the line),
-in metres (`BtlPast` 2.0 cm = 0.020 m).
+all in mm.
 Change `BtlPast` only to take more or less risk with the −20 bonus.
 
-Example: run 1 used `MPofs -0.020` and the MP still ended 1 cm beyond the Target.
-Enter `-0.030`, not `-0.010`.
+Example: run 1 used `MPofs -20` and the MP still ended 10 mm beyond the Target.
+Enter `-30`, not `-10`.
 
 Each offset moves only its own stop: `MPofs` never changes the push, and `BtlOfs` never
 changes the final MP position.

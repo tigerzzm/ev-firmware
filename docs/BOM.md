@@ -56,8 +56,8 @@ Pico 2 is pin-compatible with the original Pico. Physical pins in parentheses.
 | Servo signal | steering | GP5 | 7 | 50 Hz, 1–2 ms; V+ from 5 V rail |
 | Dial CLK / DT | value entry | GP2/3 | 4/5 | |
 | Dial button | inc cycle | GP22 | 29 | |
-| START button | pencil trigger | GP4 | 6 | to GND, active-low |
-| SET button | confirm/abort | GP19 | 25 | to GND, active-low |
+| START button | pencil trigger | GP19 | 25 | to GND, active-low |
+| SET button | confirm/abort | GP4 | 6 | to GND, active-low |
 | 3V3(OUT) | → BNO085, LCD, dial, shifter LV | — | **36** | ≤100 mA draw |
 | VSYS | ← 5 V from buck | — | **39** | do not exceed 5.5 V |
 | VBUS | USB 5 V (bench) | — | 40 | |

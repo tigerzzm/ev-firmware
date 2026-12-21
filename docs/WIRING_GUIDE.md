@@ -182,10 +182,11 @@ right next to a 550 motor.
 - **Dial (KY-040 or bare EN12):** `+` → 3.3 V, `GND` → common, `CLK` → **GP2** (4),
   `DT` → **GP3** (5), `SW` (push) → **GP22** (29). A bare encoder needs no external
   pull-ups — the firmware enables the internal ones.
-- **START button:** one leg → **GP4** (6), other leg → **GND**. (Firmware enables
+- **START button:** one leg → **GP19** (25), other leg → **GND**. (Firmware enables
   the internal pull-up; pressed = LOW. This is the pin the **#2-pencil trigger**
   presses.)
-- **SET button:** one leg → **GP19** (25), other leg → **GND**.
+- **SET button:** one leg → **GP4** (6), other leg → **GND**.
+  (START and SET swapped pins 2026-11-15; before that START was GP4 and SET GP19.)
 
 ---
 
